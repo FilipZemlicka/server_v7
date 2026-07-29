@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Unitree G1 – live viewer</title>
+
+  <link rel="stylesheet" href="/static/styles.css">
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+
+<body>
+  <div id="scene"></div>
+
+  <section id="cameraPanel">
+    <div class="cameraTitle">RGB kamera</div>
+    <img id="cameraImage" alt="RGB stream">
+  </section>
+
+
+  <div id="modeDock" aria-label="Výběr ovládacího panelu">
+    <button id="locomotionToggle" type="button">Locomotion</button>
+    <button id="armRawToggle" type="button">Ruce</button>
+    <button id="externalToggle" type="button">Ext. ovládání</button>
+  </div>
+
+  <aside id="externalPanel" hidden>
+    <div class="controlHeader">
+      <h2>Externí ovládání</h2>
+      <button id="externalClose" class="controlClose" type="button">×</button>
+    </div>
+    <div class="controlStatus">
+      <span>Session</span><strong id="externalState" class="bad">DISABLED</strong>
+      <span>Režim</span><strong id="externalModeState">—</strong>
+      <span>Heartbeat</span><strong id="externalHeartbeat">—</strong>
+      <span>Poslední akce</span><strong id="externalLast">—</strong>
+    </div>
+    <label for="externalMode">Režim řízení</label>
+    <select id="externalMode" class="externalSelect">
+      <option value="locked_arms">Ruce – locked standing (bez balancování)</option>
+      <option value="balanced_arms">Ruce – stání / balancování</option>
+      <option value="walking_arms">Ruce + směr chůze</option>
+    </select>
+    <label class="switchRow">
+      <span>Self-collision ochrana</span>
+      <input id="externalCollision" type="checkbox" checked>
+    </label>
+    <div class="controlGrid">
+      <button id="externalEnable" class="controlButton primary controlWide" type="button">
+        ENABLE EXTERNAL CONTROL
+      </button>
+    </div>
+    <p class="controlHint">
+      Nejdřív v Locomotion nastav požadovaný FSM: 4 pro locked arms, 501 pro
+      balanced/walking arms. Aktivní session má výhradní token a při ztrátě
+      heartbeatu zastaví chůzi a uvolní ruce. Vypnutí self-collision odstraní
+      softwarový filtr a je určeno jen pro kontrolované testování.
+    </p>
+    <pre id="externalExample"></pre>
+  </aside>
+
+  <div id="emergencyDock" aria-label="Nouzové ovládání robota">
+    <button id="emergencyDamp" type="button">DAMPING</button>
+    <button id="emergencyStop" type="button">STOP POHYBU</button>
+  </div>
+
+
+  <aside id="armRawPanel" hidden>
+    <div class="controlHeader">
+      <h2>Ovládání rukou</h2>
+      <button id="armRawClose" class="controlClose" type="button">×</button>
+    </div>
+    <div class="controlStatus">
+      <span>rt/arm_sdk</span><strong id="armRawLink" class="bad">DISABLED</strong>
+      <span>Weight</span><strong id="armRawWeight">0.00</strong>
+      <span>Chůze</span><strong id="armPanelWalkState" class="bad">DISABLED</strong>
+      <span>Řízení pasu</span><strong id="armWaistOwner">ARM SDK HOLD</strong>
+      <span>Ovládání</span><strong id="armControlKind">RAW</strong>
+      <span>Provedení</span><strong id="armRawMode">PREVIEW</strong>
+      <span>IK solver</span><strong id="armIkStatus">—</strong>
+      <span>Self-collision</span><strong id="armCollisionStatus">—</strong>
+      <span>Min. vzdálenost</span><strong id="armCollisionDistance">—</strong>
+      <span>Poslední akce</span><strong id="armRawLast">—</strong>
+    </div>
+    <div class="controlGrid armModeSelector">
+      <button id="armModeRaw" class="controlButton selected" type="button">RAW</button>
+      <button id="armModeIk" class="controlButton" type="button">IK</button>
+    </div>
+    <div class="controlGrid">
+      <button id="armRawEnable" class="controlButton primary controlWide" type="button">
+        ENABLE ARMS
+      </button>
+      <button id="armPanelWalk" class="controlButton primary controlWide" type="button">
+        ENABLE WALK
+      </button>
+      <button id="armRawProceed" class="controlButton primary" type="button" disabled>
+        PROCEED
+      </button>
+      <button id="armRawLive" class="controlButton" type="button" disabled>
+        LIVE: OFF
+      </button>
+      <button id="armRawCopyActual" class="controlButton controlWide" type="button">
+        Zkopírovat skutečnou polohu do cíle
+      </button>
+    </div>
+    <p class="controlHint">
+      Neprůhledný model = skutečný robot. Průhledný model = připravený cíl.
+      RAW nastavuje přímo kloubní úhly. IK nastavuje polohu a orientaci end-effectoru.
+      PROCEED odešle aktuální preview jednou; LIVE jej odesílá průběžně.
+      ENABLE WALK dovolí současnou chůzi a řízení rukou v FSM 501 nebo 802.
+      Během chůze řídí pas výhradně locomotion controller; arm_sdk řídí pouze ruce.
+      V IK režimu větší osy ukazují požadovaný target a menší průhledné osy
+      skutečnou polohu EE dosaženou IK řešením.
+    </p>
+    <div id="armRawControls"><div id="armJointControls"></div></div>
+    <div id="armIkControls" hidden>
+      <div class="armJointGroup">
+        <h3>Levá ruka – end-effector</h3>
+        <div id="leftIkInputs"></div>
+        <label class="switchRow"><span>Pouze pozice XYZ</span><input id="leftIkPositionOnly" type="checkbox"></label>
+        <div class="ikMetrics" id="leftIkMetrics">preview ještě nebyl vypočten</div>
+      </div>
+      <div class="armJointGroup">
+        <h3>Pravá ruka – end-effector</h3>
+        <div id="rightIkInputs"></div>
+        <label class="switchRow"><span>Pouze pozice XYZ</span><input id="rightIkPositionOnly" type="checkbox"></label>
+        <div class="ikMetrics" id="rightIkMetrics">preview ještě nebyl vypočten</div>
+      </div>
+      <button id="armIkCopyActual" class="controlButton controlWide" type="button">
+        Načíst aktuální EE pozice
+      </button>
+    </div>
+  </aside>
+
+  <aside id="robotControlPanel">
+    <div class="controlHeader">
+      <h2>Řízení robota</h2>
+      <button id="controlClose" class="controlClose" type="button" aria-label="Skrýt panel">×</button>
+    </div>
+
+    <div class="controlStatus">
+      <span>NX receiver</span>
+      <strong id="commandLink" class="bad">odpojeno</strong>
+
+      <span>Ovládání</span>
+      <strong id="commandArmed" class="bad">DISARMED</strong>
+
+      <span>Chůze</span>
+      <strong id="commandWalk" class="bad">DISABLED</strong>
+
+      <span>Aktuální FSM</span>
+      <strong id="commandFsm">—</strong>
+
+      <span>Motion controller</span>
+      <strong id="commandMotionMode">—</strong>
+
+      <span>Rychlostní limit</span>
+      <strong id="commandProfile">low</strong>
+
+      <span>Poslední příkaz</span>
+      <strong id="commandLast">—</strong>
+
+      <span>Odezva</span>
+      <strong id="commandLatency">—</strong>
+    </div>
+
+    <div class="controlGrid">
+      <button id="armControl" class="controlButton primary controlWide" type="button">
+        ARM – povolit ovládání
+      </button>
+    </div>
+
+    <div class="controlSection">
+      <h3>Bezpečnost</h3>
+      <div class="controlGrid">
+        <button class="controlButton warning" type="button" data-command="stop">
+          STOP / zamknout chůzi
+        </button>
+        <button class="controlButton danger" type="button" data-command="damp">
+          Damping
+        </button>
+        <button id="zeroTorqueButton" class="controlButton danger controlWide" type="button" data-requires-arm>
+          Zero torque – robot může spadnout
+        </button>
+      </div>
+    </div>
+
+    <div class="controlSection">
+      <h3>Ověřené režimy</h3>
+      <div class="controlGrid">
+        <button class="controlButton primary" type="button" data-command="locked_standing" data-requires-arm>
+          Locked standing
+        </button>
+        <button class="controlButton primary" type="button" data-command="regular_mode" data-requires-arm>
+          Regular mode (FSM 501)
+        </button>
+        <button class="controlButton primary" type="button" data-command="running_mode" data-requires-arm>
+          Running mode
+        </button>
+        <button class="controlButton" type="button" data-command="sit" data-requires-arm>
+          Seated
+        </button>
+      </div>
+      <p class="controlHint">
+Ověřené mapování firmwaru: FSM 0 zero torque, 1 damping, 3 seated,
+        4 locked standing, 501 regular a 802 running. Pořadí je Damping → Locked standing →
+        Running mode. Z Running se vrať přes Damping; přímý přechod 802 → 4 firmware ignoruje.
+      </p>
+    </div>
+
+    <div class="controlSection">
+      <h3>Chůze a rychlostní limit</h3>
+      <div class="controlGrid">
+        <button id="walkControl" class="controlButton primary controlWide" type="button" data-requires-arm>
+          ENABLE WALK – povolit chůzi
+        </button>
+        <button id="speedLow" class="controlButton" type="button" data-speed-tier="low" data-requires-arm>
+          SDK test 0.3
+        </button>
+        <button id="speedHigh" class="controlButton" type="button" data-speed-tier="high" data-requires-arm>
+          SDK profile 0.3
+        </button>
+      </div>
+      <p id="movementAvailability" class="controlHint">
+Chůze vyžaduje ARMED, Regular FSM 501 nebo Running FSM 802 a ENABLE WALK. Směrová tlačítka posílají 0,3 m/s nebo 0,3 rad/s.
+      </p>
+    </div>
+
+    <div class="controlSection">
+      <h3>Pohyb – drž tlačítko</h3>
+      <div class="motionPad">
+        <button class="controlButton" type="button" data-motion-yaw="1" data-requires-motion title="Otočit doleva">↶</button>
+        <button class="controlButton" type="button" data-motion-x="1" data-requires-motion title="Dopředu">↑</button>
+        <button class="controlButton" type="button" data-motion-yaw="-1" data-requires-motion title="Otočit doprava">↷</button>
+
+        <button class="controlButton" type="button" data-motion-y="1" data-requires-motion title="Doleva">←</button>
+        <button class="controlButton motionStop warning" type="button" data-command="stop">STOP</button>
+        <button class="controlButton" type="button" data-motion-y="-1" data-requires-motion title="Doprava">→</button>
+
+        <span></span>
+        <button class="controlButton" type="button" data-motion-x="-1" data-requires-motion title="Dozadu">↓</button>
+        <span></span>
+      </div>
+      <p class="controlHint">
+        Klávesnice: W/S nebo ↑/↓, A/D nebo ←/→, Q/E otáčení, mezerník STOP.
+        Při držení rychlost roste 0,3 → 0,8 po 0,1 každých 200 ms. Po puštění se ihned odešle STOP.
+      </p>
+    </div>
+  </aside>
+
+  <aside class="panel">
+    <h1><span id="dot"></span>Unitree G1</h1>
+
+    <div class="row">
+      <span>UDP spojení</span>
+      <span class="value" id="status">čekám na data</span>
+    </div>
+
+    <div class="row">
+      <span>Frekvence</span>
+      <span class="value" id="rate">— Hz</span>
+    </div>
+
+    <div class="row">
+      <span>Zdroj</span>
+      <span class="value" id="source">—</span>
+    </div>
+
+    <div class="row">
+      <span>Motory</span>
+      <span class="value" id="motors">—</span>
+    </div>
+
+    <div class="row">
+      <span>IMU quaternion</span>
+      <span class="value" id="imu">—</span>
+    </div>
+
+    <div class="section">
+      <h2>Napájení</h2>
+
+      <div class="row">
+        <span>Baterie</span>
+        <span class="value" id="batterySoc">—</span>
+      </div>
+
+      <div class="row">
+        <span>Napětí / proud</span>
+        <span class="value" id="batteryPower">—</span>
+      </div>
+
+      <div class="row">
+        <span>Výkon</span>
+        <span class="value" id="batteryWatts">—</span>
+      </div>
+
+      <div class="row">
+        <span>Články min/max/Δ</span>
+        <span class="value" id="cells">—</span>
+      </div>
+
+      <div class="row">
+        <span>BMS teplota</span>
+        <span class="value" id="bmsTemp">—</span>
+      </div>
+
+      <div class="row">
+        <span>Max. teplota motoru</span>
+        <span class="value" id="motorTemp">—</span>
+      </div>
+
+      <div class="row">
+        <span>Mainboard teplota</span>
+        <span class="value" id="mainboardTemp">—</span>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Pohyb</h2>
+
+      <div class="row">
+        <span>Provozní režim</span>
+        <span class="value" id="operatingMode">—</span>
+      </div>
+
+      <div class="row">
+        <span>Motion mode</span>
+        <span class="value" id="sportMode">—</span>
+      </div>
+
+      <div class="row">
+        <span>Gait</span>
+        <span class="value" id="gait">—</span>
+      </div>
+
+      <div class="row">
+        <span>Rychlost</span>
+        <span class="value" id="velocity">—</span>
+      </div>
+
+      <div class="row">
+        <span>Výška těla</span>
+        <span class="value" id="bodyHeight">—</span>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Diagnostika</h2>
+
+      <div class="row">
+        <span>Error code</span>
+        <span class="value" id="errorCode">—</span>
+      </div>
+
+      <div class="row">
+        <span>Motor error state</span>
+        <span class="value" id="lostMotors">—</span>
+      </div>
+
+      <div class="row">
+        <span>Motor modes</span>
+        <span class="value" id="motorModes">—</span>
+      </div>
+
+      <div class="row">
+        <span>mode_machine / mode_pr</span>
+        <span class="value" id="machineMode">—</span>
+      </div>
+
+      <div class="row">
+        <span>Stáří dat</span>
+        <span class="value" id="dataAge">—</span>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Datové streamy</h2>
+
+      <div class="switchRow">
+        <span>LiDAR pointcloud</span>
+        <input id="streamLidar" type="checkbox">
+      </div>
+
+      <div class="switchRow">
+        <span>RGB-D pointcloud</span>
+        <input id="streamRgbd" type="checkbox">
+      </div>
+
+      <div class="switchRow">
+        <span>RGB kamera</span>
+        <input id="streamCamera" type="checkbox">
+      </div>
+
+      <div class="row">
+        <span>Stav streamů</span>
+        <span class="value" id="streamStatus">vypnuto</span>
+      </div>
+    </div>
+
+    <label>
+      <input id="useImu" type="checkbox">
+      Natočit robota podle IMU
+    </label>
+
+    <details>
+      <summary>Raw telemetry</summary>
+      <pre id="rawTelemetry">—</pre>
+    </details>
+
+    <div id="error"></div>
+
+    <p class="hint">
+      Myš: levé tlačítko otáčí, kolečko přibližuje, pravé posouvá.
+    </p>
+  </aside>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

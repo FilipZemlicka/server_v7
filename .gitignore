@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+
+# Node.js
+node_modules/
+dist/
+build/
+
+# IDE
+.vscode/
+.idea/
+
+# Logy a dočasné soubory
+*.log
+*.tmp
+*.swp
+.cache/
+
+# Citlivé konfigurace
+.env
+.env.*
+*.pem
+*.key
+
+# Operační systém
+.DS_Store
+Thumbs.db

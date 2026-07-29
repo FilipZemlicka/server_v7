@@ -1,0 +1,38 @@
+{
+  "network": {
+    "listen_ip": "0.0.0.0",
+    "telemetry_port": 5005,
+    "media_port": 5006
+  },
+  "web": {
+    "ip": "0.0.0.0",
+    "port": 8080
+  },
+  "robot": {
+    "nx_ip": "192.168.124.102",
+    "lidar_control_port": 5007,
+    "realsense_control_port": 5008,
+    "command_port": 5009,
+    "command_token": "7Wrw8F0NI-0J4t7YbeJYYhnrJZwu3qWoof0c8roZs8k4rQ2Afg_bgN9GUD3B0xkX",
+    "command_timeout": 0.25,
+    "command_retries": 2
+  },
+  "ik": {
+    "urdf": "~/G1/server_v6/pc_server/G1_urdf.urdf",
+    "left_ee": "",
+    "right_ee": ""
+  },
+  "collision": {
+  "enabled": true,
+  "urdf": "G1_collision_fast.urdf",
+  "security_margin_m": 0.0,
+  "preview_path_samples": 2,
+  "path_samples": 8,
+  "preview_binary_iterations": 2,
+  "binary_iterations": 6,
+  "adjacent_joint_depth": 1,
+  "ignored_pairs": [],
+  "request_timeout_s": 0.5,
+  "startup_timeout_s": 30.0
+	}
+}

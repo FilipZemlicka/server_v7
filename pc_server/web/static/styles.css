@@ -1,0 +1,462 @@
+:root {
+      color-scheme: dark;
+      font-family: Inter, system-ui, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: #0b0f14;
+    }
+
+    #scene {
+      position: fixed;
+      inset: 0;
+    }
+
+    .panel {
+      position: fixed;
+      z-index: 2;
+      top: 18px;
+      left: 18px;
+      width: min(390px, calc(100vw - 36px));
+      max-height: calc(100vh - 36px);
+      overflow: auto;
+      padding: 16px;
+      border: 1px solid #293445;
+      border-radius: 12px;
+      background: #111923e8;
+      box-shadow: 0 10px 40px #0008;
+    }
+
+    h1 {
+      margin: 0 0 13px;
+      font-size: 17px;
+      font-weight: 650;
+    }
+
+    .row {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 8px 0;
+      color: #aab7c7;
+      font-size: 13px;
+    }
+
+    .value {
+      color: #eef4fb;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+    #dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      margin-right: 7px;
+      border-radius: 50%;
+      background: #ef5d68;
+    }
+
+    #dot.live {
+      background: #32d583;
+      box-shadow: 0 0 10px #32d583;
+    }
+
+    .hint {
+      margin: 13px 0 0;
+      color: #718096;
+      font-size: 11px;
+      line-height: 1.45;
+    }
+
+    #error {
+      display: none;
+      margin-top: 12px;
+      padding: 9px;
+      border-radius: 7px;
+      background: #58252b;
+      color: #ffd6d8;
+      font-size: 12px;
+    }
+
+    label {
+      display: block;
+      margin-top: 12px;
+      font-size: 12px;
+      color: #aab7c7;
+    }
+
+    .section {
+      margin-top: 14px;
+      padding-top: 11px;
+      border-top: 1px solid #293445;
+    }
+
+    .section h2 {
+      margin: 0 0 8px;
+      font-size: 12px;
+      color: #7dd3fc;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+
+    .warn {
+      color: #fbbf24 !important;
+    }
+
+    .bad {
+      color: #fb7185 !important;
+    }
+
+    details {
+      margin-top: 12px;
+      font-size: 11px;
+      color: #8fa0b5;
+    }
+
+    pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: 10px;
+    }
+
+    .switchRow {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 12px;
+      align-items: center;
+      margin: 9px 0;
+      font-size: 13px;
+      color: #aab7c7;
+    }
+
+    .switchRow input {
+      width: 18px;
+      height: 18px;
+    }
+
+    #cameraPanel {
+      display: none;
+      position: fixed;
+      z-index: 3;
+      right: 18px;
+      top: 18px;
+      width: min(420px, calc(100vw - 36px));
+      background: #111923ee;
+      border: 1px solid #293445;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 10px 40px #0008;
+    }
+
+    #cameraPanel .cameraTitle {
+      padding: 10px 12px;
+      font-size: 12px;
+      color: #aab7c7;
+    }
+
+    #cameraImage {
+      display: block;
+      width: 100%;
+      min-height: 180px;
+      object-fit: contain;
+      background: #05080c;
+    }
+  
+    /* ============================================================
+     * ROBOT CONTROL PANEL
+     * ============================================================ */
+
+    #controlToggle {
+      position: fixed;
+      z-index: 8;
+      right: 18px;
+      bottom: 18px;
+      min-width: 118px;
+      padding: 10px 14px;
+      border: 1px solid #3d4b60;
+      border-radius: 10px;
+      background: #182333ee;
+      color: #eef4fb;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 8px 28px #0008;
+    }
+
+    #robotControlPanel {
+      position: fixed;
+      z-index: 7;
+      right: 18px;
+      bottom: 70px;
+      width: min(390px, calc(100vw - 36px));
+      max-height: calc(100vh - 158px);
+      overflow: auto;
+      padding: 14px;
+      border: 1px solid #344258;
+      border-radius: 12px;
+      background: #111923f2;
+      box-shadow: 0 12px 44px #000a;
+    }
+
+    #robotControlPanel[hidden] {
+      display: none !important;
+    }
+
+    .controlHeader {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+
+    .controlHeader h2 {
+      margin: 0;
+      color: #eef4fb;
+      font-size: 15px;
+    }
+
+    .controlClose {
+      width: 30px;
+      height: 30px;
+      border: 1px solid #344258;
+      border-radius: 8px;
+      background: #182333;
+      color: #aab7c7;
+      cursor: pointer;
+    }
+
+    .controlStatus {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 7px 12px;
+      margin-bottom: 12px;
+      padding: 10px;
+      border: 1px solid #293445;
+      border-radius: 9px;
+      background: #0b1119;
+      color: #8fa0b5;
+      font-size: 11px;
+    }
+
+    .controlStatus strong {
+      color: #eef4fb;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .controlStatus strong.ok {
+      color: #32d583;
+    }
+
+    .controlStatus strong.bad {
+      color: #fb7185;
+    }
+
+    .controlSection {
+      margin-top: 12px;
+      padding-top: 11px;
+      border-top: 1px solid #293445;
+    }
+
+    .controlSection h3 {
+      margin: 0 0 9px;
+      color: #7dd3fc;
+      font-size: 11px;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+
+    .controlGrid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .controlButton {
+      min-height: 39px;
+      padding: 8px 9px;
+      border: 1px solid #3b4a60;
+      border-radius: 9px;
+      background: #182333;
+      color: #eef4fb;
+      font: inherit;
+      font-size: 11px;
+      font-weight: 650;
+      cursor: pointer;
+      touch-action: manipulation;
+      user-select: none;
+    }
+
+    .controlButton:hover:not(:disabled) {
+      background: #223149;
+    }
+
+    .controlButton:active:not(:disabled),
+    .controlButton.active {
+      transform: translateY(1px);
+      background: #2b4263;
+    }
+
+    .controlButton:disabled {
+      cursor: not-allowed;
+      opacity: .38;
+    }
+
+    .controlButton.primary {
+      border-color: #287e68;
+      background: #174d42;
+    }
+
+    .controlButton.warning {
+      border-color: #9a6b17;
+      background: #553b12;
+    }
+
+    .controlButton.danger {
+      border-color: #b63d49;
+      background: #651f29;
+    }
+
+    .controlButton.selected {
+      border-color: #38bdf8;
+      box-shadow: inset 0 0 0 1px #38bdf8;
+    }
+
+    .controlWide {
+      grid-column: 1 / -1;
+    }
+
+    .motionPad {
+      display: grid;
+      grid-template-columns: repeat(3, 58px);
+      justify-content: center;
+      gap: 7px;
+      margin-top: 8px;
+    }
+
+    .motionPad .controlButton {
+      height: 50px;
+      font-size: 18px;
+    }
+
+    .motionPad .motionStop {
+      font-size: 10px;
+    }
+
+    .controlHint {
+      margin: 8px 0 0;
+      color: #718096;
+      font-size: 10px;
+      line-height: 1.45;
+    }
+
+    #emergencyDock {
+      position: fixed;
+      z-index: 9;
+      left: 50%;
+      bottom: 18px;
+      display: flex;
+      gap: 8px;
+      transform: translateX(-50%);
+      padding: 7px;
+      border: 1px solid #3e4654;
+      border-radius: 12px;
+      background: #0d131ceb;
+      box-shadow: 0 10px 36px #000a;
+    }
+
+    #emergencyDock button {
+      min-width: 128px;
+      min-height: 44px;
+      border-radius: 9px;
+      color: #fff;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    #emergencyDamp {
+      border: 1px solid #e35c68;
+      background: #9f2734;
+    }
+
+    #emergencyStop {
+      border: 1px solid #e6a72e;
+      background: #7d5414;
+    }
+
+
+    #modeDock {
+      position: fixed; z-index: 10; right: 18px; bottom: 18px;
+      display: flex; gap: 8px; padding: 7px;
+      border: 1px solid #3e4654; border-radius: 12px;
+      background: #0d131ceb; box-shadow: 0 10px 36px #000a;
+    }
+    #modeDock button { min-width: 120px; padding: 10px 13px; border: 1px solid #3d4b60;
+      border-radius: 9px; background: #182333; color: #eef4fb; font: inherit;
+      font-size: 12px; font-weight: 750; cursor: pointer; }
+    #modeDock button.selected { border-color: #38bdf8; box-shadow: inset 0 0 0 1px #38bdf8; }
+    #armRawPanel { position: fixed; z-index: 7; right: 18px; bottom: 82px;
+      width: min(430px, calc(100vw - 36px)); max-height: calc(100vh - 170px);
+      overflow: auto; padding: 14px; border: 1px solid #344258; border-radius: 12px;
+      background: #111923f2; box-shadow: 0 12px 44px #000a; }
+    #armRawPanel[hidden] { display: none !important; }
+    #externalPanel { position: fixed; z-index: 7; right: 18px; bottom: 82px;
+      width: min(430px, calc(100vw - 36px)); max-height: calc(100vh - 170px);
+      overflow: auto; padding: 14px; border: 1px solid #344258; border-radius: 12px;
+      background: #111923f2; box-shadow: 0 12px 44px #000a; }
+    #externalPanel[hidden] { display: none !important; }
+    .externalSelect { width: 100%; margin: 6px 0 10px; padding: 9px;
+      border: 1px solid #344258; border-radius: 8px; background: #0b1119;
+      color: #eef4fb; }
+    #externalExample { margin-top: 12px; padding: 9px; border-radius: 7px;
+      background: #080d13; color: #8fd5f7; }
+    .armJointGroup { margin-top: 13px; padding-top: 11px; border-top: 1px solid #293445; }
+    .armJointGroup h3 { margin: 0 0 8px; color: #7dd3fc; font-size: 11px;
+      letter-spacing: .08em; text-transform: uppercase; }
+    .armJointRow { display: grid; grid-template-columns: 1fr 120px 58px; gap: 8px;
+      align-items: center; margin: 8px 0; font-size: 11px; color: #aab7c7; }
+    .armJointRow input[type=range] { width: 100%; }
+    .armJointValue { color: #eef4fb; text-align: right; font-variant-numeric: tabular-nums; }
+    .armModeSelector { margin-bottom: 10px; }
+    .ikInputRow { display: grid; grid-template-columns: 54px 1fr 72px; gap: 8px;
+      align-items: center; margin: 7px 0; color: #aab7c7; font-size: 11px; }
+    .ikInputRow input[type=range] { width: 100%; }
+    .ikInputRow input[type=number] { width: 72px; padding: 5px; border: 1px solid #344258;
+      border-radius: 6px; background: #0b1119; color: #eef4fb; }
+    .ikMetrics { margin: 8px 0; padding: 8px; border-radius: 7px; background: #0b1119;
+      color: #8fa0b5; font-size: 10px; line-height: 1.4; }
+
+    @media (max-width: 720px) {
+      #robotControlPanel {
+        right: 10px;
+        bottom: 76px;
+        width: calc(100vw - 20px);
+        max-height: calc(100vh - 166px);
+      }
+
+      #controlToggle {
+        right: 10px;
+      }
+
+      #emergencyDock {
+        left: 10px;
+        right: 138px;
+        transform: none;
+      }
+
+      #emergencyDock button {
+        min-width: 0;
+        flex: 1;
+      }
+    }
