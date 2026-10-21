@@ -20,10 +20,17 @@
 <body>
   <div id="scene"></div>
 
-  <section id="cameraPanel">
-    <div class="cameraTitle">RGB kamera</div>
-    <img id="cameraImage" alt="RGB stream">
-  </section>
+  <div id="cameraDock">
+    <section id="cameraPanel" class="cameraPanel">
+      <div class="cameraTitle">RGB kamera</div>
+      <img id="cameraImage" class="cameraImage" alt="RGB stream">
+    </section>
+
+    <section id="d455CameraPanel" class="cameraPanel">
+      <div class="cameraTitle">RealSense D455</div>
+      <img id="d455CameraImage" class="cameraImage" alt="RealSense D455 stream">
+    </section>
+  </div>
 
 
   <div id="modeDock" aria-label="Výběr ovládacího panelu">
@@ -397,6 +404,11 @@ Chůze vyžaduje ARMED, Regular FSM 501 nebo Running FSM 802 a ENABLE WALK. Smě
       <div class="switchRow">
         <span>RGB kamera</span>
         <input id="streamCamera" type="checkbox">
+      </div>
+
+      <div class="switchRow">
+        <span>RealSense D455 kamera</span>
+        <input id="streamD455Camera" type="checkbox">
       </div>
 
       <div class="row">

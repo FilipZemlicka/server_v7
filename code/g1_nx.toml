@@ -1,0 +1,161 @@
+[settings]
+log_dir = "~/g1_logs/nx"
+startup_delay = 1.0
+
+[[process]]
+name = "realsense_driver"
+enabled = true
+restart = true
+restart_delay = 3.0
+setup = [
+  "source ~/venvs/unitree_sdk2/bin/activate",
+  "source /opt/ros/humble/setup.bash"
+]
+command = """
+ros2 launch realsense2_camera rs_launch.py \
+  serial_no:=_342222071166 \
+  enable_color:=true \
+  enable_depth:=true \
+  enable_infra1:=false \
+  enable_infra2:=false \
+  enable_gyro:=false \
+  enable_accel:=false \
+  pointcloud.enable:=true \
+  config_file:=/home/unitree/code/realsense_d435i.yaml \
+  rgb_camera.color_profile:=640x480x15 \
+  depth_module.depth_profile:=640x480x15
+"""
+
+
+[[process]]
+name = "telemetry"
+enabled = true
+restart = true
+restart_delay = 2.0
+setup = [
+  "source ~/venvs/unitree_sdk2/bin/activate",
+  "source /opt/ros/humble/setup.bash"
+]
+command = """
+python3 ~/code/g1_telemetry_udp_sender_v3.py \
+  --dds-iface enP8p1s0 \
+  --target-ip 192.168.124.101 \
+  --target-port 5005 \
+  --send-hz 30 \
+  --no-ros-strings
+"""
+
+[[process]]
+name = "lidar_sender"
+enabled = true
+restart = true
+restart_delay = 2.0
+setup = [
+  "source /opt/ros/humble/setup.bash"
+]
+command = """
+python3 ~/code/g1_lidar_tcp_sender.py \
+  --target-ip 192.168.124.101 \
+  --target-port 5006 \
+  --control-ip 0.0.0.0 \
+  --control-port 5007 \
+  --topic /utlidar/cloud_livox_mid360 \
+  --hz 3 \
+  --max-points 12000
+"""
+
+[[process]]
+name = "realsense_sender"
+enabled = true
+restart = true
+restart_delay = 3.0
+setup = [
+  "source ~/venvs/unitree_sdk2/bin/activate",
+  "source /opt/ros/humble/setup.bash"
+]
+command = """
+python3 -u ~/code/g1_realsense_tcp_sender.py \
+    --target-ip 192.168.124.101 \
+    --target-port 5006 \
+    --control-port 5008 \
+    --camera-topic /camera/camera/color/image_raw \
+    --rgbd-topic /camera/camera/depth/color/points \
+    --camera-hz 8 \
+    --rgbd-hz 3 \
+    --max-points 12000 \
+    --jpeg-quality 75
+"""
+[[process]]
+name = "robot_command_receiver"
+enabled = true
+restart = true
+restart_delay = 1.0
+setup = [
+  "source ~/venvs/unitree_sdk2/bin/activate",
+  "source /opt/ros/humble/setup.bash"
+]
+command = """
+python3 -u ~/code/g1_robot_command_receiver.py \
+  --dds-iface enP8p1s0 \
+  --listen-ip 0.0.0.0 \
+  --port 5009 \
+  --allowed-ip 192.168.124.101 \
+  --token 7Wrw8F0NI-0J4t7YbeJYYhnrJZwu3qWoof0c8roZs8k4rQ2Afg_bgN9GUD3B0xkX \
+  --movement-fsm-id 802 \
+  --watchdog-timeout 0.35 \
+  --velocity-send-hz 10 \
+  --velocity-duration 0.20 \
+  --low-vx 0.80 \
+  --low-vy 0.80 \
+  --low-yaw 0.80 \
+  --high-vx 0.80 \
+  --high-vy 0.80 \
+  --high-yaw 0.80
+"""
+[[process]]
+name = "realsense_d455_driver"
+enabled = true
+restart = true
+restart_delay = 3.0
+setup = [
+  "source ~/venvs/unitree_sdk2/bin/activate",
+  "source /opt/ros/humble/setup.bash"
+]
+command = """
+ros2 launch realsense2_camera rs_launch.py \
+  serial_no:=_213622252649 \
+  camera_namespace:=d455 \
+  camera_name:=d455 \
+  enable_color:=true \
+  enable_depth:=false \
+  enable_infra1:=false \
+  enable_infra2:=false \
+  enable_gyro:=false \
+  enable_accel:=false \
+  pointcloud.enable:=false \
+  rgb_camera.color_profile:=640x480x15
+"""
+
+[[process]]
+name = "realsense_d455_sender"
+enabled = true
+restart = true
+restart_delay = 2.0
+setup = [
+  "source ~/venvs/unitree_sdk2/bin/activate",
+  "source /opt/ros/humble/setup.bash"
+]
+command = """
+python3 -u /home/unitree/code/realsense_image_sender.py \
+    --target-ip 192.168.124.101 \
+    --target-port 5011 \
+    --control-ip 0.0.0.0 \
+    --control-port 5012 \
+    --camera-topic /d455/d455/color/image_raw \
+    --source-name realsense_d455 \
+    --hz 15 \
+    --width 640 \
+    --height 480 \
+    --jpeg-quality 70 \
+    --chunk-size 1200
+"""

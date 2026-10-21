@@ -91,6 +91,25 @@ python3 run_server.py --config server_config.json
 
 Web je na `http://localhost:8080`.
 
+## Druhá RGB kamera RealSense D455
+
+Server poslouchá samostatný D455 JPEG sender na TCP portu `5011` (položka
+`network.d455_media_port` v `pc_server/server_config.json`). Sender zadaný pro
+D455 spusť s cílem na PC server a se stejným ROS topicem, který vytváří launch
+s namespace/name `d455`:
+
+```bash
+python3 realsense_d455_image_sender.py \
+  --target-ip 192.168.124.101 \
+  --target-port 5011 \
+  --camera-topic /d455/d455/color/image_raw \
+  --source-name realsense_d455
+```
+
+Ve webovém panelu **Datové streamy** zapni checkbox **RealSense D455 kamera**.
+Checkbox ovládá jen vizualizaci; samostatný sender nemá řídicí UDP socket a
+odesílá snímky stále. JPEG je dostupný také na `/camera/d455.jpg`.
+
 ## Úprava frontendu
 
 Neupravuj primárně `web/static/app.js`; je generovaný. Uprav soubory ve `web/src/` a spusť:

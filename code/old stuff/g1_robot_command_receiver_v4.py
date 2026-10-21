@@ -1,24 +1,360 @@
-"""Validated UDP receiver, FSM transitions and velocity watchdog."""
+#!/usr/bin/env python3
+"""Reliable UDP command receiver for Unitree G1 high-level locomotion control.
+
+The receiver is intended to run on the robot's NX computer. It accepts only a
+small, explicit command schema, validates the sender/token, serializes all SDK
+calls, and automatically issues StopMove when velocity heartbeats disappear.
+"""
+
 from __future__ import annotations
 
 import argparse
 import hmac
 import json
 import queue
+import signal
 import socket
 import threading
 import time
 from collections import OrderedDict
+from dataclasses import dataclass, field
 from itertools import count
 from typing import Any
 
-from unitree_sdk2py.core.channel import ChannelFactoryInitialize
-from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
+from unitree_sdk2py.core.channel import (
+    ChannelFactoryInitialize,
+    ChannelPublisher,
+    ChannelSubscriber,
+)
+from unitree_sdk2py.idl.default import (
+    unitree_hg_msg_dds__LowCmd_,
+)
+from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowCmd_, LowState_
+from unitree_sdk2py.utils.crc import CRC
+from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import (
+    MotionSwitcherClient,
+)
 from unitree_sdk2py.g1.loco.g1_loco_client import LocoClient
 
-from .arm_controller import G1RawArmController
-from .constants import *
-from .models import CommandTask
+
+SCHEMA_COMMAND = "g1_robot_command_v1"
+SCHEMA_ACK = "g1_robot_command_ack_v1"
+
+FSM_ZERO_TORQUE = 0
+FSM_DAMPING = 1
+FSM_SEATED = 3
+FSM_LOCKED_STANDING = 4
+FSM_REGULAR = 501
+FSM_RUNNING = 802
+
+MOVEMENT_FSMS = {
+    FSM_REGULAR,
+    FSM_RUNNING,
+}
+
+FSM_NAMES = {
+    FSM_ZERO_TORQUE: "zero_torque",
+    FSM_DAMPING: "damping",
+    FSM_SEATED: "seated",
+    FSM_LOCKED_STANDING: "locked_standing",
+    FSM_REGULAR: "regular",
+    FSM_RUNNING: "running",
+}
+
+ALWAYS_ALLOWED = {
+    "status", "arm", "disarm", "stop", "damp", "walk_disable",
+    "arm_raw_disable",
+}
+MOTION_ACTIONS = {"velocity", "arm_raw_set_targets"}
+POSTURE_ACTIONS = {
+    "zero_torque",
+    "locked_standing",
+    "regular_mode",
+    "running_mode",
+    "sit",
+    "walk_enable",
+    "set_speed_tier",
+    "arm_raw_enable",
+}
+KNOWN_ACTIONS = ALWAYS_ALLOWED | MOTION_ACTIONS | POSTURE_ACTIONS
+
+PRIORITY = {
+    "damp": 0,
+    "zero_torque": 0,
+    "stop": 1,
+    "disarm": 1,
+    "walk_disable": 1,
+    "arm": 3,
+    "walk_enable": 4,
+    "regular_mode": 5,
+    "running_mode": 5,
+    "locked_standing": 5,
+    "sit": 5,
+    "set_speed_tier": 6,
+    "arm_raw_enable": 4,
+    "arm_raw_disable": 1,
+}
+
+
+ARM_JOINTS = {
+    "left_shoulder_pitch": 15,
+    "left_shoulder_roll": 16,
+    "left_shoulder_yaw": 17,
+    "left_elbow": 18,
+    "left_wrist_roll": 19,
+    "left_wrist_pitch": 20,
+    "left_wrist_yaw": 21,
+    "right_shoulder_pitch": 22,
+    "right_shoulder_roll": 23,
+    "right_shoulder_yaw": 24,
+    "right_elbow": 25,
+    "right_wrist_roll": 26,
+    "right_wrist_pitch": 27,
+    "right_wrist_yaw": 28,
+}
+WAIST_JOINTS = {"waist_yaw": 12, "waist_roll": 13, "waist_pitch": 14}
+ARM_WEIGHT_INDEX = 29
+
+
+class G1RawArmController:
+    """Independent upper-body controller using Unitree's rt/arm_sdk topic."""
+
+    def __init__(
+        self,
+        args: argparse.Namespace,
+        stop_event: threading.Event,
+        walking_active_callback,
+    ):
+        self.args = args
+        self.stop_event = stop_event
+        self.walking_active_callback = walking_active_callback
+        self.lock = threading.Lock()
+        self.crc = CRC()
+        self.publisher = ChannelPublisher("rt/arm_sdk", LowCmd_)
+        self.publisher.Init()
+        self.subscriber = ChannelSubscriber("rt/lowstate", LowState_)
+        self.subscriber.Init(self._lowstate_callback, 10)
+        self.msg = unitree_hg_msg_dds__LowCmd_()
+        self.latest_q: dict[str, float] = {}
+        self.latest_waist_q: dict[str, float] = {}
+        self.waist_hold_q: dict[str, float] = {}
+        self.command_q: dict[str, float] = {}
+        self.output_q: dict[str, float] = {}
+        self.enabled = False
+        self.weight = 0.0
+        self.target_weight = 0.0
+        self.last_target_time = 0.0
+        self.last_error = ""
+        self.thread = threading.Thread(
+            target=self._loop,
+            name="raw-arm-control",
+            daemon=True,
+        )
+        self.thread.start()
+
+    def _lowstate_callback(self, msg: LowState_) -> None:
+        values: dict[str, float] = {}
+        try:
+            for name, index in ARM_JOINTS.items():
+                values[name] = float(msg.motor_state[index].q)
+            waist_values = {
+                name: float(msg.motor_state[index].q)
+                for name, index in WAIST_JOINTS.items()
+            }
+        except Exception as exc:
+            with self.lock:
+                self.last_error = f"lowstate: {type(exc).__name__}: {exc}"
+            return
+        with self.lock:
+            self.latest_q = values
+            self.latest_waist_q = waist_values
+            if not self.waist_hold_q:
+                self.waist_hold_q = dict(waist_values)
+            if not self.command_q:
+                self.command_q = dict(values)
+                self.output_q = dict(values)
+
+    def wait_for_state(self, timeout: float = 2.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self.lock:
+                if len(self.latest_q) == len(ARM_JOINTS):
+                    return
+            time.sleep(0.02)
+        raise RuntimeError("arm lowstate was not received on rt/lowstate")
+
+    def enable(self) -> None:
+        self.wait_for_state()
+        with self.lock:
+            # Capture the physical pose. Enabling therefore cannot create a jump.
+            self.command_q = dict(self.latest_q)
+            self.output_q = dict(self.latest_q)
+            self.waist_hold_q = dict(self.latest_waist_q)
+            self.enabled = True
+            self.target_weight = 1.0
+            self.last_target_time = time.monotonic()
+            self.last_error = ""
+
+    def disable(self) -> None:
+        with self.lock:
+            self.target_weight = 0.0
+            self.enabled = False
+
+    def set_targets(self, targets: dict[str, Any]) -> None:
+        with self.lock:
+            if not self.enabled:
+                raise PermissionError("raw arm control is not enabled")
+            updated = dict(self.command_q or self.latest_q)
+            for name, raw_value in targets.items():
+                if name not in ARM_JOINTS:
+                    raise ValueError(f"unknown arm joint: {name}")
+                value = float(raw_value)
+                if not (-3.2 <= value <= 3.2):
+                    raise ValueError(f"unsafe target for {name}: {value}")
+                updated[name] = value
+            self.command_q = updated
+            self.last_target_time = time.monotonic()
+
+    def snapshot(self) -> dict[str, Any]:
+        walking_active = bool(self.walking_active_callback())
+        with self.lock:
+            return {
+                "enabled": self.enabled,
+                "weight": self.weight,
+                "target_weight": self.target_weight,
+                "actual_q": dict(self.latest_q),
+                "target_q": dict(self.command_q),
+                "output_q": dict(self.output_q),
+                "waist_hold_q": dict(self.waist_hold_q),
+                "last_target_age_s": (
+                    time.monotonic() - self.last_target_time
+                    if self.last_target_time else None
+                ),
+                "last_error": self.last_error,
+                "walking_compatible": True,
+                "walking_active": walking_active,
+                "waist_control_active": not walking_active,
+                "waist_owner": (
+                    "locomotion" if walking_active else "arm_sdk_hold"
+                ),
+                "topic": "rt/arm_sdk",
+                "state_topic": "rt/lowstate",
+            }
+
+    def _loop(self) -> None:
+        dt = 1.0 / max(self.args.arm_control_hz, 1.0)
+        while not self.stop_event.is_set():
+            started = time.monotonic()
+            try:
+                self._publish_cycle(dt)
+            except Exception as exc:
+                with self.lock:
+                    self.last_error = f"publish: {type(exc).__name__}: {exc}"
+            self.stop_event.wait(max(0.0, dt - (time.monotonic() - started)))
+
+        # Release arm_sdk ownership when the process exits.
+        try:
+            for _ in range(60):
+                with self.lock:
+                    self.target_weight = 0.0
+                self._publish_cycle(dt)
+                if self.weight <= 1e-4:
+                    break
+                time.sleep(dt)
+        except Exception:
+            pass
+
+    def _publish_cycle(self, dt: float) -> None:
+        # Read locomotion state before taking the arm-controller lock.
+        # This preserves a consistent lock order and prevents deadlocks with
+        # status snapshots, which read receiver state before arm state.
+        walking_active = bool(self.walking_active_callback())
+
+        with self.lock:
+            if not self.output_q or not self.latest_q:
+                return
+
+            weight_step = self.args.arm_weight_rate * dt
+            if self.weight < self.target_weight:
+                self.weight = min(
+                    self.target_weight,
+                    self.weight + weight_step,
+                )
+            elif self.weight > self.target_weight:
+                self.weight = max(
+                    self.target_weight,
+                    self.weight - weight_step,
+                )
+
+            # Continue publishing while ownership is nonzero or raw mode is
+            # enabled. The ownership weight applies to the arm SDK channel.
+            if self.weight <= 0.0 and not self.enabled:
+                return
+
+            max_delta = self.args.arm_joint_speed * dt
+            for name in ARM_JOINTS:
+                current = self.output_q.get(name, self.latest_q[name])
+                desired = self.command_q.get(name, current)
+                delta = max(
+                    -max_delta,
+                    min(max_delta, desired - current),
+                )
+                self.output_q[name] = current + delta
+
+            output = dict(self.output_q)
+            waist_output = dict(
+                self.waist_hold_q or self.latest_waist_q
+            )
+            weight = self.weight
+
+        self.msg.motor_cmd[ARM_WEIGHT_INDEX].q = weight
+
+        if walking_active:
+            # Locomotion must retain full ownership of the waist while walking.
+            # Explicitly clear stale waist commands because self.msg is reused.
+            for index in WAIST_JOINTS.values():
+                motor = self.msg.motor_cmd[index]
+                motor.mode = 0
+                motor.q = 0.0
+                motor.dq = 0.0
+                motor.tau = 0.0
+                motor.kp = 0.0
+                motor.kd = 0.0
+        else:
+            # Outside walking, hold the captured waist pose so enabling raw
+            # arms cannot create an uncontrolled waist motion.
+            for name, index in WAIST_JOINTS.items():
+                if name not in waist_output:
+                    continue
+                motor = self.msg.motor_cmd[index]
+                motor.mode = 1
+                motor.q = waist_output[name]
+                motor.dq = 0.0
+                motor.tau = 0.0
+                motor.kp = self.args.waist_kp
+                motor.kd = self.args.waist_kd
+
+        # Arms remain controlled in both standing and walking states.
+        for name, index in ARM_JOINTS.items():
+            motor = self.msg.motor_cmd[index]
+            motor.mode = 1
+            motor.q = output[name]
+            motor.dq = 0.0
+            motor.tau = 0.0
+            motor.kp = self.args.arm_kp
+            motor.kd = self.args.arm_kd
+
+        self.msg.crc = self.crc.Crc(self.msg)
+        self.publisher.Write(self.msg)
+
+
+@dataclass
+class CommandTask:
+    action: str
+    args: dict[str, Any]
+    event: threading.Event = field(default_factory=threading.Event)
+    reply: dict[str, Any] | None = None
+
 
 class G1CommandReceiver:
     def __init__(self, args: argparse.Namespace):
@@ -107,25 +443,11 @@ class G1CommandReceiver:
         )
 
     def is_walking_active(self) -> bool:
-        """Return whether the verified locomotion FSM owns the waist."""
+        """Return whether locomotion currently owns an enabled walking FSM."""
         with self.state_lock:
-            # Ownership depends on the active main motion program, not on our
-            # velocity-command enable latch. FSM 501 stabilizes the waist even
-            # while commanded velocity is zero.
-            return self.current_fsm == self.args.arm_walk_fsm_id
-
-    def require_arm_walk_compatible(self, current_fsm: int | None) -> None:
-        compatible_fsm = self.args.arm_walk_fsm_id
-        if compatible_fsm < 0:
-            raise RuntimeError(
-                "simultaneous arm control and walking is disabled"
-            )
-        if current_fsm != compatible_fsm:
-            raise RuntimeError(
-                "simultaneous arm control and walking requires the "
-                f"firmware-verified FSM {compatible_fsm}; "
-                f"current FSM={current_fsm}. Release arm control before "
-                "using another locomotion FSM"
+            return (
+                self.walk_enabled
+                and self.current_fsm in MOVEMENT_FSMS
             )
 
     def snapshot(self) -> dict[str, Any]:
@@ -140,7 +462,7 @@ class G1CommandReceiver:
                 if self.last_fsm_read
                 else None
             )
-            state = {
+            return {
                 "armed": self.armed,
                 "walk_enabled": self.walk_enabled,
                 "speed_tier": self.speed_tier,
@@ -163,7 +485,6 @@ class G1CommandReceiver:
                     else None
                 ),
                 "movement_fsm_ids": sorted(MOVEMENT_FSMS),
-                "arm_walk_fsm_id": self.args.arm_walk_fsm_id,
                 "last_action": self.last_action,
                 "last_result_code": self.last_result_code,
                 "last_error": self.last_error,
@@ -171,11 +492,8 @@ class G1CommandReceiver:
                 "last_packet_age_s": packet_age,
                 "limits": self.velocity_limits(),
                 "verified_fsm_map": dict(FSM_NAMES),
+                "arm_raw": self.arm_controller.snapshot(),
             }
-        # The arm snapshot calls is_walking_active(), which takes state_lock.
-        # Do this after releasing state_lock to avoid recursive deadlock.
-        state["arm_raw"] = self.arm_controller.snapshot()
-        return state
 
     def velocity_limits(self) -> dict[str, float]:
         if self.speed_tier == "high":
@@ -437,7 +755,7 @@ class G1CommandReceiver:
                 return code, ""
 
             if action == "damp":
-                self.arm_controller.disable_and_wait()
+                self.arm_controller.disable()
                 self.disable_walk(send_stop=True)
                 code = self.set_fsm_verified(FSM_DAMPING)
                 with self.state_lock:
@@ -455,14 +773,14 @@ class G1CommandReceiver:
                     raise ValueError(
                         "zero torque requires confirm='ZERO_TORQUE'"
                     )
-                self.arm_controller.disable_and_wait()
+                self.arm_controller.disable()
                 self.disable_walk(send_stop=True)
                 code = self.set_fsm_verified(FSM_ZERO_TORQUE)
                 with self.state_lock:
                     self.armed = False
 
             elif action == "locked_standing":
-                self.arm_controller.disable_and_wait()
+                self.arm_controller.disable()
                 self.disable_walk(send_stop=True)
                 code = self.set_fsm_verified(
                     FSM_LOCKED_STANDING,
@@ -474,15 +792,11 @@ class G1CommandReceiver:
                     raise ValueError(
                         "raw arm control requires confirm='RAW_ARMS'"
                     )
-                with self.state_lock:
-                    current = self.current_fsm
-                if current in MOVEMENT_FSMS:
-                    self.require_arm_walk_compatible(current)
                 self.arm_controller.enable()
                 code = 0
 
             elif action == "regular_mode":
-                self.arm_controller.disable_and_wait()
+                self.arm_controller.disable()
                 self.disable_walk(send_stop=True)
                 self.ensure_motion_mode()
                 zero_code = self.sdk_call(
@@ -502,7 +816,6 @@ class G1CommandReceiver:
                 # Verified on this robot/firmware: R2+A enters FSM 802.
                 # Enter it only from Locked Standing. The transition is
                 # confirmed with GetFsmId before any velocity is accepted.
-                self.arm_controller.disable_and_wait()
                 self.disable_walk(send_stop=True)
                 zero_code = self.sdk_call(
                     "SetVelocity", 0.0, 0.0, 0.0, 0.30
@@ -518,7 +831,6 @@ class G1CommandReceiver:
                 )
 
             elif action == "sit":
-                self.arm_controller.disable_and_wait()
                 self.disable_walk(send_stop=True)
                 code = self.set_fsm_verified(
                     FSM_SEATED,
@@ -544,8 +856,6 @@ class G1CommandReceiver:
                         "walking can be enabled only in movement FSM "
                         f"{sorted(MOVEMENT_FSMS)}; current FSM={current}"
                     )
-                if self.arm_controller.is_enabled():
-                    self.require_arm_walk_compatible(current)
 
                 # Clear any stale locomotion command before taking control.
                 zero_code = self.sdk_call(
@@ -928,3 +1238,73 @@ class G1CommandReceiver:
 
     def stop(self) -> None:
         self.stop_event.set()
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dds-iface", required=True)
+    parser.add_argument("--domain-id", type=int, default=0)
+    parser.add_argument("--listen-ip", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=5009)
+    parser.add_argument("--allowed-ip", default="192.168.124.100")
+    parser.add_argument("--token", default="")
+    parser.add_argument("--sdk-timeout", type=float, default=1.0)
+    parser.add_argument("--command-wait-timeout", type=float, default=4.0)
+
+    parser.add_argument("--control-hz", type=float, default=20.0)
+    parser.add_argument("--velocity-send-hz", type=float, default=10.0)
+    parser.add_argument("--velocity-duration", type=float, default=0.20)
+    parser.add_argument("--watchdog-timeout", type=float, default=0.35)
+
+    parser.add_argument("--motion-switcher-timeout", type=float, default=5.0)
+    parser.add_argument("--motion-mode", default="ai")
+    parser.add_argument("--motion-mode-settle", type=float, default=1.0)
+    parser.add_argument("--fsm-poll-hz", type=float, default=5.0)
+    parser.add_argument("--fsm-verify-timeout", type=float, default=2.5)
+    parser.add_argument("--fsm-verify-interval", type=float, default=0.10)
+
+    # Movement FSMs enabled by this receiver:
+    #   FSM 501 = Regular
+    #   FSM 802 = Running / locomotion
+    # --movement-fsm-id remains as the master enable/disable switch.
+    parser.add_argument("--movement-fsm-id", type=int, default=802)
+    parser.add_argument("--regular-fsm-id", type=int, default=501)
+
+    # Robot-side speed caps. Browser commands are normalized to [-1, 1].
+    parser.add_argument("--low-vx", type=float, default=0.80)
+    parser.add_argument("--low-vy", type=float, default=0.80)
+    parser.add_argument("--low-yaw", type=float, default=0.80)
+    parser.add_argument("--high-vx", type=float, default=0.80)
+    parser.add_argument("--high-vy", type=float, default=0.80)
+    parser.add_argument("--high-yaw", type=float, default=0.80)
+
+    parser.add_argument("--arm-control-hz", type=float, default=50.0)
+    parser.add_argument("--arm-weight-rate", type=float, default=0.35,
+                        help="arm_sdk ownership ramp per second")
+    parser.add_argument("--arm-joint-speed", type=float, default=0.50,
+                        help="maximum raw arm joint speed in rad/s")
+    parser.add_argument("--arm-kp", type=float, default=60.0)
+    parser.add_argument("--arm-kd", type=float, default=1.5)
+    parser.add_argument("--waist-kp", type=float, default=200.0)
+    parser.add_argument("--waist-kd", type=float, default=5.0)
+
+    parser.add_argument("--damp-on-exit", action="store_true")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    receiver = G1CommandReceiver(args)
+
+    def request_stop(_signum, _frame):
+        receiver.stop()
+
+    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
+
+    receiver.run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

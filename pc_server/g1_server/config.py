@@ -69,6 +69,12 @@ def parse_args() -> argparse.Namespace:
         default=config_value(config, "network", "media_port", 5006),
     )
     parser.add_argument(
+        "--d455-media-port",
+        type=int,
+        default=config_value(config, "network", "d455_media_port", 5011),
+        help="UDP port used by the standalone RealSense D455 sender",
+    )
+    parser.add_argument(
         "--web-ip",
         default=config_value(config, "web", "ip", "0.0.0.0"),
     )
@@ -90,6 +96,11 @@ def parse_args() -> argparse.Namespace:
         "--realsense-control-port",
         type=int,
         default=config_value(config, "robot", "realsense_control_port", 5008),
+    )
+    parser.add_argument(
+        "--d455-control-port",
+        type=int,
+        default=config_value(config, "robot", "d455_control_port", 5012),
     )
     parser.add_argument(
         "--robot-command-port",
@@ -172,4 +183,3 @@ def parse_args() -> argparse.Namespace:
     args.config_path = config_path
     args.collision_ignored_pairs = args_ignored
     return args
-

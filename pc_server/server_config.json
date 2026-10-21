@@ -2,7 +2,8 @@
   "network": {
     "listen_ip": "0.0.0.0",
     "telemetry_port": 5005,
-    "media_port": 5006
+    "media_port": 5006,
+    "d455_media_port": 5011
   },
   "web": {
     "ip": "0.0.0.0",
@@ -12,6 +13,7 @@
     "nx_ip": "192.168.124.102",
     "lidar_control_port": 5007,
     "realsense_control_port": 5008,
+    "d455_control_port": 5012,
     "command_port": 5009,
     "command_token": "7Wrw8F0NI-0J4t7YbeJYYhnrJZwu3qWoof0c8roZs8k4rQ2Afg_bgN9GUD3B0xkX",
     "command_timeout": 0.25,

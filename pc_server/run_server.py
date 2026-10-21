@@ -12,7 +12,7 @@ from g1_server.context import AppContext
 from g1_server.external_control import ExternalControlManager
 from g1_server.http_handler import Handler
 from g1_server.ik_solver import G1ArmIKSolver
-from g1_server.media import media_server
+from g1_server.media import d455_udp_server, media_server
 from g1_server.robot_client import RobotCommandClient
 from g1_server.telemetry import telemetry_loop
 
@@ -54,6 +54,7 @@ def build_context(args) -> AppContext:
         control_targets={
             "lidar": (args.nx_ip, args.lidar_control_port),
             "realsense": (args.nx_ip, args.realsense_control_port),
+            "d455": (args.nx_ip, args.d455_control_port),
         },
     )
     context.external_control = ExternalControlManager(robot, ik)
@@ -69,6 +70,11 @@ def main() -> int:
     stop = threading.Event()
     threading.Thread(target=telemetry_loop, args=(args.listen_ip, args.telemetry_port, stop), daemon=True).start()
     threading.Thread(target=media_server, args=(args.listen_ip, args.media_port, stop), daemon=True).start()
+    threading.Thread(
+        target=d455_udp_server,
+        args=(args.listen_ip, args.d455_media_port, stop),
+        daemon=True,
+    ).start()
 
     server = ThreadingHTTPServer((args.web_ip, args.web_port), Handler)
     server.app_context = context

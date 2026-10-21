@@ -49,4 +49,10 @@ ARM_JOINTS = {
     "right_wrist_pitch": 27, "right_wrist_yaw": 28,
 }
 WAIST_JOINTS = {"waist_yaw": 12, "waist_roll": 13, "waist_pitch": 14}
+# Position limits from the local G1 29-DoF URDF (radians).
+WAIST_LIMITS = {
+    "waist_yaw": (-2.618, 2.618),
+    "waist_roll": (-0.52, 0.52),
+    "waist_pitch": (-0.52, 0.52),
+}
 ARM_WEIGHT_INDEX = 29

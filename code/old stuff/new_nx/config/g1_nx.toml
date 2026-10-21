@@ -1,0 +1,143 @@
+[settings]
+log_dir = "~/g1_logs/nx"
+startup_delay = 1.0
+
+# Paths in "cwd" are relative to this configuration file.
+
+[[process]]
+name = "realsense_driver"
+enabled = true
+restart = true
+restart_delay = 3.0
+cwd = ".."
+setup = [
+  "source ~/venvs/unitree_sdk2/bin/activate",
+  "source /opt/ros/humble/setup.bash",
+]
+command = "ros2 launch realsense2_camera rs_launch.py"
+
+[[process]]
+name = "telemetry"
+enabled = true
+restart = true
+restart_delay = 2.0
+cwd = ".."
+setup = [
+  "source ~/venvs/unitree_sdk2/bin/activate",
+]
+command = """
+python3 services/telemetry/telemetry_udp_sender.py \
+  --dds-iface enP8p1s0 \
+  --target-ip 192.168.124.101 \
+  --target-port 5005 \
+  --send-hz 30 \
+  --no-ros-strings
+"""
+
+[[process]]
+name = "lidar_sender"
+enabled = true
+restart = true
+restart_delay = 2.0
+cwd = ".."
+setup = [
+  "source /opt/ros/humble/setup.bash",
+]
+command = """
+python3 services/media/lidar_tcp_sender.py \
+  --target-ip 192.168.124.101 \
+  --target-port 5006 \
+  --control-ip 0.0.0.0 \
+  --control-port 5007 \
+  --topic /utlidar/cloud_livox_mid360 \
+  --hz 3 \
+  --max-points 12000
+"""
+
+[[process]]
+name = "realsense_sender"
+enabled = true
+restart = true
+restart_delay = 3.0
+cwd = ".."
+setup = [
+  "source ~/venvs/unitree_sdk2/bin/activate",
+  "source /opt/ros/humble/setup.bash",
+]
+command = """
+bash -lc '
+  set -e
+
+  source ~/venvs/unitree_sdk2/bin/activate
+  source /opt/ros/humble/setup.bash
+
+  echo "[realsense-start] Waiting for camera node..."
+
+  until ros2 node list 2>/dev/null | grep -qx "/camera/camera"; do
+    sleep 1
+  done
+
+  echo "[realsense-start] Waiting for RGB frames..."
+
+  until timeout 3 ros2 topic hz \
+    /camera/camera/color/image_raw \
+    2>/dev/null | grep -q "average rate"; do
+    sleep 1
+  done
+
+  echo "[realsense-start] Enabling pointcloud..."
+
+  ros2 param set \
+    /camera/camera \
+    pointcloud__neon_.enable \
+    true
+
+  echo "[realsense-start] Waiting for RGB-D topic..."
+
+  until ros2 topic list 2>/dev/null | \
+    grep -qx "/camera/camera/depth/color/points"; do
+    sleep 1
+  done
+
+  echo "[realsense-start] Pointcloud ready, starting sender"
+
+  exec python3 -u services/media/realsense_tcp_sender.py \
+    --target-ip 192.168.124.101 \
+    --target-port 5006 \
+    --control-port 5008 \
+    --camera-topic /camera/camera/color/image_raw \
+    --rgbd-topic /camera/camera/depth/color/points \
+    --camera-hz 8 \
+    --rgbd-hz 3 \
+    --max-points 12000 \
+    --jpeg-quality 75
+'
+"""
+
+[[process]]
+name = "robot_command_receiver"
+enabled = true
+restart = true
+restart_delay = 1.0
+cwd = ".."
+setup = [
+  "source ~/venvs/unitree_sdk2/bin/activate",
+]
+command = """
+python3 -u services/control/robot_command_receiver.py \
+  --dds-iface enP8p1s0 \
+  --listen-ip 0.0.0.0 \
+  --port 5009 \
+  --allowed-ip 192.168.124.101 \
+  --token 7Wrw8F0NI-0J4t7YbeJYYhnrJZwu3qWoof0c8roZs8k4rQ2Afg_bgN9GUD3B0xkX \
+  --movement-fsm-id 802 \
+  --watchdog-timeout 0.35 \
+  --velocity-send-hz 10 \
+  --velocity-duration 0.20 \
+  --low-vx 0.80 \
+  --low-vy 0.80 \
+  --low-yaw 0.80 \
+  --high-vx 0.80 \
+  --high-vy 0.80 \
+  --high-yaw 0.80
+"""

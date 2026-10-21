@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .constants import G1_JOINT_NAMES, ARM_OUTPUT_KEYS
+from .constants import G1_JOINT_NAMES, ARM_OUTPUT_KEYS, WAIST_LIMITS
 from .state import LATEST_LOCK, LATEST_ROBOT_STATE
 
 
@@ -187,7 +187,7 @@ class G1ArmIKSolver:
         }
 
     def q_with_arm_targets(self, targets: dict[str, float], base_q=None):
-        """Apply named arm targets to a full Pinocchio configuration."""
+        """Apply named arm/waist targets to a full Pinocchio configuration."""
         if base_q is None:
             base_q, _, _ = self._starting_q()
         q = base_q.copy()
@@ -198,6 +198,7 @@ class G1ArmIKSolver:
                 ARM_OUTPUT_KEYS[side], self.ARM_JOINT_NAMES[side]
             )
         }
+        key_to_joint.update({name: name + "_joint" for name in WAIST_LIMITS})
         for key, raw_value in targets.items():
             joint_name = key_to_joint.get(key)
             if joint_name is None:
@@ -206,14 +207,25 @@ class G1ArmIKSolver:
             if not math.isfinite(value):
                 raise ValueError(f"non-finite arm target: {key}")
             jid = self.model.getJointId(joint_name)
+            if jid == 0 or self.model.joints[jid].nq != 1:
+                raise ValueError(f"collision model lacks scalar joint {joint_name}")
+            if key in WAIST_LIMITS:
+                low, high = WAIST_LIMITS[key]
+                if not low <= value <= high:
+                    raise ValueError(f"unsafe waist target {key}={value}")
             q[self.model.joints[jid].idx_q] = value
         return q
 
-    def targets_from_q(self, q) -> dict[str, float]:
+    def targets_from_q(self, q, *, waist_names=()) -> dict[str, float]:
         targets = {}
         for side in ("left", "right"):
             for key, qi in zip(ARM_OUTPUT_KEYS[side], self.q_indices[side]):
                 targets[key] = float(q[qi])
+        for name in waist_names:
+            jid = self.model.getJointId(name + "_joint")
+            if jid == 0 or self.model.joints[jid].nq != 1:
+                raise ValueError(f"collision model lacks scalar joint {name}")
+            targets[name] = float(q[self.model.joints[jid].idx_q])
         return targets
 
     def collision_filter_targets(
@@ -231,7 +243,8 @@ class G1ArmIKSolver:
                 q_start, q_requested, preview=preview
             )
             q_safe = self.np.asarray(result["q_safe"], dtype=float)
-            safe_targets = self.targets_from_q(q_safe)
+            safe_targets = self.targets_from_q(q_safe, waist_names=tuple(
+                name for name in targets if name in WAIST_LIMITS))
             if source != "robot_telemetry" and result.get("accepted", False):
                 self.preview_q = q_safe.copy()
                 self.last_state_source = "offline_preview"

@@ -8,7 +8,8 @@
       const id of [
         'streamLidar',
         'streamRgbd',
-        'streamCamera'
+        'streamCamera',
+        'streamD455Camera'
       ]
     ) {
       $(id).addEventListener(
@@ -90,6 +91,9 @@
 
         $('streamCamera').checked =
           Boolean(state.camera);
+
+        $('streamD455Camera').checked =
+          Boolean(state.d455_camera);
 
         setStreams();
       })

@@ -8,7 +8,8 @@
       const state = {
         lidar: $('streamLidar').checked,
         rgbd: $('streamRgbd').checked,
-        camera: $('streamCamera').checked
+        camera: $('streamCamera').checked,
+        d455_camera: $('streamD455Camera').checked
       };
 
       try {
@@ -41,6 +42,20 @@
         state.camera
           ? 'block'
           : 'none';
+
+      $('d455CameraPanel').style.display =
+        state.d455_camera
+          ? 'block'
+          : 'none';
+
+      const d455Image = $('d455CameraImage');
+      if (state.d455_camera) {
+        if (!d455Image.src.endsWith('/camera/d455.mjpg')) {
+          d455Image.src = '/camera/d455.mjpg';
+        }
+      } else {
+        d455Image.removeAttribute('src');
+      }
 
       lidarPoints.visible = state.lidar;
       rgbdPoints.visible = state.rgbd;

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import socket
 import time
-from .state import LATEST, LATEST_LOCK
+from .state import FRAME_CONDITION, LATEST
 
 def _send_one(target, streams):
     message = {
@@ -27,6 +27,18 @@ def send_control(streams: dict, control_targets: dict) -> dict:
     merged = {}
     errors = []
 
+    if "d455_camera" in streams:
+        requested = bool(streams["d455_camera"])
+        reply, err = _send_one(
+            control_targets["d455"],
+            {"d455_camera": requested},
+        )
+        merged.update(
+            (reply or {}).get("streams", {"d455_camera": requested})
+        )
+        if err:
+            errors.append(err)
+
     if "lidar" in streams:
         reply, err = _send_one(
             control_targets["lidar"],
@@ -49,7 +61,7 @@ def send_control(streams: dict, control_targets: dict) -> dict:
         if err:
             errors.append(err)
 
-    with LATEST_LOCK:
+    with FRAME_CONDITION:
         LATEST["streams"].update(merged)
         if streams.get("lidar") is False:
             LATEST["lidar"] = None
@@ -57,10 +69,12 @@ def send_control(streams: dict, control_targets: dict) -> dict:
             LATEST["rgbd"] = None
         if streams.get("camera") is False:
             LATEST["camera"] = None
+        if streams.get("d455_camera") is False:
+            LATEST["d455_camera"] = None
+            FRAME_CONDITION.notify_all()
         current = dict(LATEST["streams"])
 
     output = {"ok": not errors, "streams": current}
     if errors:
         output["error"] = "; ".join(errors)
     return output
-

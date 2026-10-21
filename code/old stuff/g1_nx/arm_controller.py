@@ -11,7 +11,7 @@ from unitree_sdk2py.idl.default import unitree_hg_msg_dds__LowCmd_
 from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowCmd_, LowState_
 from unitree_sdk2py.utils.crc import CRC
 
-from .constants import ARM_JOINTS, WAIST_JOINTS, ARM_WEIGHT_INDEX
+from .constants import ARM_JOINTS, WAIST_JOINTS, WAIST_LIMITS, ARM_WEIGHT_INDEX
 
 class G1RawArmController:
     """Independent upper-body controller using Unitree's rt/arm_sdk topic."""
@@ -35,6 +35,7 @@ class G1RawArmController:
         self.latest_q: dict[str, float] = {}
         self.latest_waist_q: dict[str, float] = {}
         self.waist_hold_q: dict[str, float] = {}
+        self.waist_target_q: dict[str, float] = {}
         self.command_q: dict[str, float] = {}
         self.output_q: dict[str, float] = {}
         self.enabled = False
@@ -87,6 +88,7 @@ class G1RawArmController:
             self.command_q = dict(self.latest_q)
             self.output_q = dict(self.latest_q)
             self.waist_hold_q = dict(self.latest_waist_q)
+            self.waist_target_q = {}
             self.enabled = True
             self.target_weight = 1.0
             self.last_target_time = time.monotonic()
@@ -97,39 +99,29 @@ class G1RawArmController:
             self.target_weight = 0.0
             self.enabled = False
 
-    def is_enabled(self) -> bool:
-        with self.lock:
-            return self.enabled
-
-    def wait_for_release(self, timeout: float = 4.0) -> None:
-        """Wait until the motion controller has full upper-body ownership."""
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            with self.lock:
-                if self.weight <= 1e-4:
-                    return
-            time.sleep(0.02)
-        raise RuntimeError(
-            "arm_sdk ownership did not reach zero before mode transition"
-        )
-
-    def disable_and_wait(self, timeout: float = 4.0) -> None:
-        self.disable()
-        self.wait_for_release(timeout)
-
     def set_targets(self, targets: dict[str, Any]) -> None:
         with self.lock:
             if not self.enabled:
                 raise PermissionError("raw arm control is not enabled")
             updated = dict(self.command_q or self.latest_q)
+            waist_updated = dict(self.waist_target_q)
             for name, raw_value in targets.items():
-                if name not in ARM_JOINTS:
+                if name not in ARM_JOINTS and name not in WAIST_JOINTS:
                     raise ValueError(f"unknown arm joint: {name}")
                 value = float(raw_value)
-                if not (-3.2 <= value <= 3.2):
+                lower, upper = WAIST_LIMITS.get(name, (-3.2, 3.2))
+                if not (lower <= value <= upper):
                     raise ValueError(f"unsafe target for {name}: {value}")
-                updated[name] = value
+                if name in WAIST_JOINTS:
+                    waist_updated[name] = value
+                else:
+                    updated[name] = value
+            # Commit only after every joint has passed validation.
+            for name in waist_updated:
+                if name not in self.waist_target_q:
+                    self.waist_hold_q[name] = self.latest_waist_q[name]
             self.command_q = updated
+            self.waist_target_q = waist_updated
             self.last_target_time = time.monotonic()
 
     def snapshot(self) -> dict[str, Any]:
@@ -143,6 +135,8 @@ class G1RawArmController:
                 "target_q": dict(self.command_q),
                 "output_q": dict(self.output_q),
                 "waist_hold_q": dict(self.waist_hold_q),
+                "waist_actual_q": dict(self.latest_waist_q),
+                "waist_target_q": dict(self.waist_target_q),
                 "last_target_age_s": (
                     time.monotonic() - self.last_target_time
                     if self.last_target_time else None
@@ -150,9 +144,10 @@ class G1RawArmController:
                 "last_error": self.last_error,
                 "walking_compatible": True,
                 "walking_active": walking_active,
-                "waist_control_active": not walking_active,
+                "waist_control_active": not walking_active or bool(self.waist_target_q),
                 "waist_owner": (
-                    "locomotion" if walking_active else "arm_sdk_hold"
+                    "arm_sdk_targets" if self.waist_target_q
+                    else "locomotion" if walking_active else "arm_sdk_hold"
                 ),
                 "topic": "rt/arm_sdk",
                 "state_topic": "rt/lowstate",
@@ -218,37 +213,33 @@ class G1RawArmController:
                 )
                 self.output_q[name] = current + delta
 
+            # Uncommanded waist axes keep their existing hold behavior.
+            waist_delta = self.args.waist_joint_speed * dt
+            for name, desired in self.waist_target_q.items():
+                current = self.waist_hold_q[name]
+                delta = max(-waist_delta, min(waist_delta, desired - current))
+                self.waist_hold_q[name] = current + delta
+
             output = dict(self.output_q)
             waist_output = dict(
                 self.waist_hold_q or self.latest_waist_q
             )
+            waist_commanded = set(self.waist_target_q)
             weight = self.weight
 
         self.msg.motor_cmd[ARM_WEIGHT_INDEX].q = weight
 
-        if walking_active:
-            # In the verified arm/walk motion program, rt/arm_sdk is blended
-            # into the dual arms only. Keep the waist entries passive and
-            # clear stale hold commands because this LowCmd object is reused.
-            #
-            # Important: mode=0 is not a per-joint ownership transfer. The
-            # receiver must ensure that a compatible locomotion FSM is active;
-            # this message alone cannot give the waist back to locomotion.
-            for index in WAIST_JOINTS.values():
-                motor = self.msg.motor_cmd[index]
+        for name, index in WAIST_JOINTS.items():
+            motor = self.msg.motor_cmd[index]
+            if walking_active and name not in waist_commanded:
+                # Preserve locomotion ownership unless explicitly commanded.
                 motor.mode = 0
                 motor.q = 0.0
                 motor.dq = 0.0
                 motor.tau = 0.0
                 motor.kp = 0.0
                 motor.kd = 0.0
-        else:
-            # Outside walking, hold the captured waist pose so enabling raw
-            # arms cannot create an uncontrolled waist motion.
-            for name, index in WAIST_JOINTS.items():
-                if name not in waist_output:
-                    continue
-                motor = self.msg.motor_cmd[index]
+            elif name in waist_output:
                 motor.mode = 1
                 motor.q = waist_output[name]
                 motor.dq = 0.0
@@ -268,3 +259,4 @@ class G1RawArmController:
 
         self.msg.crc = self.crc.Crc(self.msg)
         self.publisher.Write(self.msg)
+

@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import secrets
+import math
 import threading
 import time
 from typing import Any
+
+from .constants import ARM_OUTPUT_KEYS, WAIST_LIMITS
 
 
 MODES = {
@@ -12,19 +15,19 @@ MODES = {
         "label": "Ruce v locked standing",
         "fsm": 4,
         "velocity": False,
-        "waist_owner": "arm_sdk_hold",
+        "waist_owner": "arm_sdk_hold_or_explicit_targets",
     },
     "balanced_arms": {
         "label": "Ruce při stání / balancování",
         "fsm": 501,
         "velocity": False,
-        "waist_owner": "locomotion",
+        "waist_owner": "receiver_default_or_explicit_targets",
     },
     "walking_arms": {
         "label": "Ruce a směr chůze",
         "fsm": 501,
         "velocity": True,
-        "waist_owner": "locomotion",
+        "waist_owner": "receiver_default_or_explicit_targets",
     },
 }
 
@@ -40,6 +43,7 @@ class ExternalControlManager:
         self.session_id: str | None = None
         self.mode: str | None = None
         self.self_collision = True
+        self.waist_targets_supported = False
         self.last_heartbeat = 0.0
         self.last_error = ""
         self.last_command = "idle"
@@ -63,6 +67,8 @@ class ExternalControlManager:
                 "mode": self.mode,
                 "modes": MODES,
                 "self_collision": self.self_collision,
+                "waist_targets_supported": self.waist_targets_supported,
+                "waist_targets_api": True,
                 "heartbeat_age_s": age,
                 "timeout_s": self.timeout_s,
                 "last_command": self.last_command,
@@ -122,6 +128,11 @@ class ExternalControlManager:
                 "enabling arms",
             )
             self.session_id = secrets.token_urlsafe(24)
+            raw = state.get("arm_raw", {})
+            self.waist_targets_supported = (
+                "waist_target_q" in raw
+                and all(name in raw.get("waist_actual_q", {}) for name in WAIST_LIMITS)
+            )
             self.mode = mode
             self.self_collision = bool(self_collision)
             self.last_heartbeat = time.monotonic()
@@ -153,6 +164,8 @@ class ExternalControlManager:
             return {
                 "ok": True,
                 "mode": self.mode,
+                "waist_targets_api": True,
+                "waist_targets_supported": self.waist_targets_supported,
                 "state": reply.get("state", {}),
             }
 
@@ -171,6 +184,7 @@ class ExternalControlManager:
         session_id: str,
         *,
         arms: dict[str, Any] | None = None,
+        waist: dict[str, Any] | None = None,
         velocity: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         with self.lock:
@@ -179,16 +193,46 @@ class ExternalControlManager:
             mode = self.mode
             collision_enabled = self.self_collision
 
+            # Validate the complete request before forwarding any motor command.
+            targets = {}
+            arm_names = set(ARM_OUTPUT_KEYS["left"] + ARM_OUTPUT_KEYS["right"])
+            for group, values in (("arms", arms), ("waist", waist)):
+                if values is None:
+                    continue
+                if not isinstance(values, dict):
+                    raise ValueError(f"{group} must be an object of joint targets")
+                for name, value in values.items():
+                    allowed = WAIST_LIMITS if group == "waist" else arm_names | set(WAIST_LIMITS)
+                    if name not in allowed:
+                        raise ValueError(f"unknown {group} joint: {name}")
+                    if name in targets:
+                        raise ValueError(f"duplicate upper-body target: {name}")
+                    value = float(value)
+                    low, high = WAIST_LIMITS.get(name, (-3.2, 3.2))
+                    if not math.isfinite(value) or not low <= value <= high:
+                        raise ValueError(f"unsafe upper-body target {name}={value}")
+                    targets[name] = value
+            if any(name in WAIST_LIMITS for name in targets) and not self.waist_targets_supported:
+                raise RuntimeError("NX receiver lacks waist targets; run the updated code/g1_robot_command_receiver.py")
+            values = None
+            if velocity is not None:
+                if mode != "walking_arms":
+                    raise PermissionError("velocity is available only in walking_arms mode")
+                if not isinstance(velocity, dict):
+                    raise ValueError("velocity must be an object")
+                values = {key: float(velocity.get(key, 0.)) for key in ("x", "y", "yaw")}
+                if not all(math.isfinite(value) for value in values.values()):
+                    raise ValueError("velocity must be finite")
+                values = {key: max(-1., min(1., value)) for key, value in values.items()}
+
             result: dict[str, Any] = {"ok": True, "mode": mode}
-            if arms is not None:
-                if not isinstance(arms, dict):
-                    raise ValueError("arms must be an object of joint targets")
-                safe_targets = arms
+            if arms is not None or waist is not None:
+                safe_targets = targets
                 collision = None
                 if collision_enabled:
                     if self.ik_solver is None:
                         raise RuntimeError("IK model is required for self-collision")
-                    safe_targets, collision = self.ik_solver.collision_filter_targets(arms)
+                    safe_targets, collision = self.ik_solver.collision_filter_targets(targets)
                     if collision.get("available") and not collision.get("accepted", True):
                         raise RuntimeError(
                             collision.get("message", "self-collision blocked")
@@ -203,16 +247,6 @@ class ExternalControlManager:
                 result["collision"] = collision
 
             if velocity is not None:
-                if mode != "walking_arms":
-                    raise PermissionError(
-                        "velocity is available only in walking_arms mode"
-                    )
-                if not isinstance(velocity, dict):
-                    raise ValueError("velocity must be an object")
-                values = {
-                    key: max(-1.0, min(1.0, float(velocity.get(key, 0.0))))
-                    for key in ("x", "y", "yaw")
-                }
                 result["velocity"] = self._require_ok(
                     self.robot_client.send("velocity", values),
                     "velocity command",
@@ -235,6 +269,7 @@ class ExternalControlManager:
                 if not reply.get("ok"):
                     errors.append(f"{action}: {reply.get('error', 'failed')}")
             self.session_id = None
+            self.waist_targets_supported = False
             self.mode = None
             self.last_heartbeat = 0.0
             self.last_command = "watchdog_release" if expired else "disabled"

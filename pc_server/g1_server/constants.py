@@ -25,6 +25,12 @@ ARM_OUTPUT_KEYS = {
     ],
 }
 
+WAIST_LIMITS = {
+    "waist_yaw": (-2.618, 2.618),
+    "waist_roll": (-0.52, 0.52),
+    "waist_pitch": (-0.52, 0.52),
+}
+
 
 ROBOT_ACTIONS = {
     "status", "arm", "disarm", "stop", "damp", "zero_torque",

@@ -1,0 +1,3 @@
+# The ARM librealsense build names its pointcloud filter Pointcloud (NEON).
+# rs_launch.py passes this mapping directly to the camera node.
+pointcloud__neon_.enable: true

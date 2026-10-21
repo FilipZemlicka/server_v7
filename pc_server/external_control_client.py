@@ -6,9 +6,17 @@ velocity inputs are normalized to [-1, 1].
 from __future__ import annotations
 
 import json
+import math
 import threading
 import urllib.error
 import urllib.request
+
+
+WAIST_LIMITS = {
+    "waist_yaw": (-2.618, 2.618),
+    "waist_roll": (-0.52, 0.52),
+    "waist_pitch": (-0.52, 0.52),
+}
 
 
 class ExternalControl:
@@ -25,6 +33,7 @@ class ExternalControl:
         self.self_collision = self_collision
         self.heartbeat_period_s = heartbeat_period_s
         self.session_id: str | None = None
+        self._waist_ready_session: str | None = None
         self.stop_event = threading.Event()
         self.heartbeat_thread: threading.Thread | None = None
 
@@ -83,6 +92,10 @@ class ExternalControl:
     def set_arms(self, targets: dict[str, float]) -> dict:
         return self.step(arms=targets)
 
+    def set_waist(self, targets: dict[str, float]) -> dict:
+        """Set absolute waist targets [rad] using the updated PC/NX servers."""
+        return self.step(waist=targets)
+
     def get_robot_state(self) -> dict:
         """Read the latest state reported by the NX command receiver."""
         if not self.session_id:
@@ -101,10 +114,21 @@ class ExternalControl:
             raise RuntimeError("NX receiver has not reported arm positions yet")
         return {str(name): float(value) for name, value in positions.items()}
 
+    def get_waist_positions(self) -> dict[str, float]:
+        """Return measured waist angles, never the captured hold/target pose."""
+        positions = self.get_robot_state().get("arm_raw", {}).get("waist_actual_q", {})
+        if not all(name in positions for name in WAIST_LIMITS):
+            raise RuntimeError("NX receiver has not reported waist_actual_q; use the updated receiver")
+        result = {name: float(positions[name]) for name in WAIST_LIMITS}
+        if not all(math.isfinite(value) for value in result.values()):
+            raise RuntimeError("NX receiver reported non-finite waist positions")
+        return result
+
     def step(
         self,
         *,
         arms: dict[str, float] | None = None,
+        waist: dict[str, float] | None = None,
         velocity: dict[str, float] | None = None,
     ) -> dict:
         if not self.session_id:
@@ -112,6 +136,28 @@ class ExternalControl:
         body = {"session_id": self.session_id}
         if arms is not None:
             body["arms"] = arms
+        if waist is not None:
+            if not isinstance(waist, dict):
+                raise ValueError("waist must be a dictionary of joint targets in radians")
+            targets = {}
+            for name, value in waist.items():
+                if name not in WAIST_LIMITS:
+                    raise ValueError(f"unknown waist joint: {name}")
+                value = float(value)
+                low, high = WAIST_LIMITS[name]
+                if not math.isfinite(value) or not low <= value <= high:
+                    raise ValueError(f"unsafe waist target {name}={value}")
+                if arms is not None and name in arms:
+                    raise ValueError(f"duplicate joint in arms and waist: {name}")
+                targets[name] = value
+            if targets and self._waist_ready_session != self.session_id:
+                status = self._request("/api/external-control/robot-state", {"session_id": self.session_id})
+                if not status.get("waist_targets_api"):
+                    raise RuntimeError("Restart the updated PC server; its waist API is unavailable")
+                if not status.get("waist_targets_supported"):
+                    raise RuntimeError("NX receiver lacks waist targets; deploy the updated receiver")
+                self._waist_ready_session = self.session_id
+            body["waist"] = targets
         if velocity is not None:
             body["velocity"] = velocity
         return self._request("/api/external-control/command", body)

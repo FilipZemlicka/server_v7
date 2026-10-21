@@ -7,7 +7,14 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler
 from urllib.parse import urlparse
 from .constants import ROBOT_ACTIONS
-from .state import CLIENTS, CLIENTS_LOCK, LATEST, LATEST_LOCK, WEB_ROOT
+from .state import (
+    CLIENTS,
+    CLIENTS_LOCK,
+    FRAME_CONDITION,
+    LATEST,
+    LATEST_LOCK,
+    WEB_ROOT,
+)
 from .stream_control import send_control
 
 class Handler(SimpleHTTPRequestHandler):
@@ -60,9 +67,16 @@ class Handler(SimpleHTTPRequestHandler):
                 self.server.app_context.external_control.status()
             )
 
-        if path == "/camera.jpg":
+        if path == "/camera/d455.mjpg":
+            return self.d455_mjpeg()
+
+        camera_paths = {
+            "/camera.jpg": "camera",
+            "/camera/d455.jpg": "d455_camera",
+        }
+        if path in camera_paths:
             with LATEST_LOCK:
-                item = LATEST["camera"]
+                item = LATEST[camera_paths[path]]
             if not item:
                 return self.send_error(HTTPStatus.NOT_FOUND)
             return self.send_bytes(
@@ -116,7 +130,7 @@ class Handler(SimpleHTTPRequestHandler):
             if path == "/api/streams":
                 streams = {
                     key: bool(request[key])
-                    for key in ("lidar", "rgbd", "camera")
+                    for key in ("lidar", "rgbd", "camera", "d455_camera")
                     if key in request
                 }
                 return self.send_json(send_control(streams, self.server.app_context.control_targets))
@@ -146,6 +160,7 @@ class Handler(SimpleHTTPRequestHandler):
                     reply = external.command(
                         str(request.get("session_id", "")),
                         arms=request.get("arms"),
+                        waist=request.get("waist"),
                         velocity=request.get("velocity"),
                     )
                 else:
@@ -317,6 +332,56 @@ class Handler(SimpleHTTPRequestHandler):
             with CLIENTS_LOCK:
                 CLIENTS.discard(client)
 
+    def d455_mjpeg(self):
+        """Keep one HTTP response open and push every newly received JPEG."""
+        boundary = b"d455frame"
+        self.send_response(HTTPStatus.OK)
+        self.send_header(
+            "Content-Type",
+            f"multipart/x-mixed-replace; boundary={boundary.decode()}",
+        )
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        last_frame_id = None
+        try:
+            while True:
+                with FRAME_CONDITION:
+                    FRAME_CONDITION.wait_for(
+                        lambda: (
+                            not LATEST["streams"]["d455_camera"]
+                            or (
+                                LATEST["d455_camera"] is not None
+                                and LATEST["d455_camera"][0].get("frame_id")
+                                != last_frame_id
+                            )
+                        ),
+                        timeout=5.0,
+                    )
+                    if not LATEST["streams"]["d455_camera"]:
+                        return
+                    item = LATEST["d455_camera"]
+                    if item is None:
+                        continue
+                    header, jpeg = item
+                    frame_id = header.get("frame_id")
+                    if frame_id == last_frame_id:
+                        continue
+                    last_frame_id = frame_id
+
+                part_header = (
+                    b"--" + boundary + b"\r\n"
+                    b"Content-Type: image/jpeg\r\n"
+                    + f"Content-Length: {len(jpeg)}\r\n\r\n".encode("ascii")
+                )
+                self.wfile.write(part_header)
+                self.wfile.write(jpeg)
+                self.wfile.write(b"\r\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
     def log_message(self, fmt, *args):
-        if urlparse(self.path).path != "/events":
+        if urlparse(self.path).path not in ("/events", "/camera/d455.mjpg"):
             super().log_message(fmt, *args)
